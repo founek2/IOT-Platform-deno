@@ -26,22 +26,34 @@ export class Node {
     return property;
   };
 
-  subscribe = (devicePrefix: string, client: MqttClient) => {
+  /** Topics of settable properties, subscribed by the platform on connect */
+  setTopics = (devicePrefix: string) => {
     const nodePrefix = `${devicePrefix}/${this.nodeId}`;
-    this.properties.forEach(property => property.subscribe(nodePrefix, client))
+    return this.properties.flatMap(property => property.settable ? [property.setTopic(nodePrefix)] : [])
   }
 
-  updateClient = (devicePrefix: string, client: MqttClient) => {
+  handleMessage = (devicePrefix: string, topic: string, value: string) => {
     const nodePrefix = `${devicePrefix}/${this.nodeId}`;
-    this.properties.forEach(property => property.updateClient(nodePrefix, client))
+    this.properties.forEach(property => {
+      if (property.settable && topic === property.setTopic(nodePrefix)) property.handleSet(value)
+    })
   }
 
-  advertise = (devicePrefix: string, client: MqttClient) => {
-    const nodePrefix = `${devicePrefix}/${this.nodeId}`;
-    client.publish(`${nodePrefix}/$name`, this.name);
-    client.publish(`${nodePrefix}/$type`, this.componentType);
-    client.publish(`${nodePrefix}/$properties`, this.properties.map((prop) => prop.propertyId).join());
+  publishValues = () => {
+    this.properties.forEach(property => property.publishValue())
+  }
 
-    this.properties.forEach(property => property.advertise(nodePrefix, client))
+  updateClient = (devicePrefix: string, client: MqttClient, retainAllowed = false) => {
+    const nodePrefix = `${devicePrefix}/${this.nodeId}`;
+    this.properties.forEach(property => property.updateClient(nodePrefix, client, retainAllowed))
+  }
+
+  advertise = (devicePrefix: string, client: MqttClient, retain = false) => {
+    const nodePrefix = `${devicePrefix}/${this.nodeId}`;
+    client.publish(`${nodePrefix}/$name`, this.name, { retain });
+    client.publish(`${nodePrefix}/$type`, this.componentType, { retain });
+    client.publish(`${nodePrefix}/$properties`, this.properties.map((prop) => prop.propertyId).join(), { retain });
+
+    this.properties.forEach(property => property.advertise(nodePrefix, client, retain))
   };
 }
