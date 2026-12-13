@@ -1,4 +1,4 @@
-import mqtt, { MqttClient } from 'npm:mqtt@5';
+import mqtt, { MqttClient } from 'npm:mqtt@^5.16.0';
 import { logger } from './logger/index.ts';
 
 export default function connect(brokerUrl: string, config: mqtt.IClientOptions) {

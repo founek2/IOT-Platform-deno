@@ -1,4 +1,4 @@
-import { MqttClient } from "npm:mqtt@5";
+import { MqttClient } from "npm:mqtt@^5.16.0";
 import { PropertyClass, PropertyDataType } from "./type.ts";
 import { logger } from "./logger/index.ts";
 import { Buffer } from "node:buffer";

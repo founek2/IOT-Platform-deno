@@ -1,5 +1,5 @@
 import { ComponentType, DeviceCommand } from "./type.ts";
-import type * as mqtt from "npm:mqtt@5";
+import type * as mqtt from "npm:mqtt@^5.16.0";
 import { Node } from "./node.ts";
 import type { ILocalStorage } from "./storage.ts";
 import { Property, PropertyArgs } from "./property.ts";
@@ -106,6 +106,8 @@ export class Platform extends EventEmitter {
       resubscribe: false,
       // Connect only after the previous client is fully closed (see start).
       manualConnect: true,
+      // mqtt.js >= 5.16 stops for good after a refused CONNACK (e.g. the auth backend briefly unavailable)
+      reconnectOnConnackError: true,
     };
   };
 

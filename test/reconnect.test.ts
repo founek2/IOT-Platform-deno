@@ -8,7 +8,7 @@
  * The device connects through a local TCP proxy, so the tests can cut the
  * connection abruptly (broker publishes the will) and simulate an outage.
  */
-import * as mqtt from "npm:mqtt@5";
+import * as mqtt from "npm:mqtt@^5.16.0";
 import { ComponentType, DeviceStatus, logger, Platform, PropertyDataType } from "../src/mod.ts";
 import type { ILocalStorage } from "../src/storage.ts";
 
@@ -23,6 +23,9 @@ class FlakyProxy {
   private listener = Deno.listen({ hostname: "127.0.0.1", port: 0 });
   private conns = new Set<Deno.Conn>();
   private up = true;
+  /** Answer every CONNECT with a refused CONNACK (not authorized), like a broker whose auth backend is down. */
+  refuse = false;
+  attempts = 0;
   readonly port = (this.listener.addr as Deno.NetAddr).port;
 
   constructor() {
@@ -35,6 +38,11 @@ class FlakyProxy {
         client.close();
         continue;
       }
+      this.attempts++;
+      if (this.refuse) {
+        this.refuseConnect(client);
+        continue;
+      }
       try {
         const upstream = await Deno.connect(BROKER);
         this.conns.add(client).add(upstream);
@@ -44,6 +52,16 @@ class FlakyProxy {
         client.close();
       }
     }
+  }
+
+  private async refuseConnect(client: Deno.Conn) {
+    try {
+      await client.read(new Uint8Array(1024)); // the CONNECT packet
+      await client.write(new Uint8Array([0x20, 0x02, 0x00, 0x05])); // CONNACK: not authorized
+    } catch { /* client went away */ }
+    try {
+      client.close();
+    } catch { /* already closed */ }
   }
 
   private drop(conn: Deno.Conn) {
@@ -278,6 +296,27 @@ Deno.test("a failed graceful disconnect still drops the connection before a repl
     if (replacementConnects !== 1) throw new Error(`replacement reconnected ${replacementConnects - 1} time(s)`);
   } finally {
     await replacement.disconnect();
+  }
+});
+
+Deno.test("a refused connection keeps retrying until the broker accepts it", opts, async () => {
+  const proxy = new FlakyProxy();
+  const deviceId = uniqueId("dev");
+  const platform = new Platform(deviceId, "user", "Device", "mqtt://127.0.0.1", proxy.port, memoryStorage({
+    [deviceId]: JSON.stringify({ apiKey: "key" }),
+  }));
+  let connects = 0;
+  platform.on("connect", () => connects++);
+
+  try {
+    proxy.refuse = true;
+    platform.init();
+    await waitFor("several refused attempts", () => proxy.attempts >= 3);
+    proxy.refuse = false;
+    await waitFor("connected once the broker accepts", () => connects === 1 && platform.client.connected);
+  } finally {
+    await platform.disconnect();
+    proxy.close();
   }
 });
 

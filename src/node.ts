@@ -1,4 +1,4 @@
-import { MqttClient } from "npm:mqtt@5";
+import { MqttClient } from "npm:mqtt@^5.16.0";
 import { ComponentType } from "./type.ts";
 import { Property, PropertyArgs, SetMeta } from "./property.ts";
 
