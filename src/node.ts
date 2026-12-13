@@ -1,6 +1,6 @@
 import { MqttClient } from "npm:mqtt@5";
 import { ComponentType } from "./type.ts";
-import { Property, PropertyArgs } from "./property.ts";
+import { Property, PropertyArgs, SetMeta } from "./property.ts";
 
 export interface NodeArgs {
   nodeId: string;
@@ -32,11 +32,17 @@ export class Node {
     return this.properties.flatMap(property => property.settable ? [property.setTopic(nodePrefix)] : [])
   }
 
-  handleMessage = (devicePrefix: string, topic: string, value: string) => {
+  handleMessage = (devicePrefix: string, topic: string, value: string, meta?: SetMeta) => {
     const nodePrefix = `${devicePrefix}/${this.nodeId}`;
     this.properties.forEach(property => {
-      if (property.settable && topic === property.setTopic(nodePrefix)) property.handleSet(value)
+      if (property.settable && topic === property.setTopic(nodePrefix)) property.handleSet(value, meta)
     })
+  }
+
+  /** Whether the topic is the set topic of a property marked `sensitive` */
+  isSensitiveTopic = (devicePrefix: string, topic: string) => {
+    const nodePrefix = `${devicePrefix}/${this.nodeId}`;
+    return this.properties.some(property => property.sensitive && topic === property.setTopic(nodePrefix))
   }
 
   publishValues = () => {

@@ -133,7 +133,7 @@ export class Platform extends EventEmitter {
     const current = () => this.client === client;
     client.on("connect", () => current() && this.onConnect(mode, client));
     client.on("close", () => current() && (this.status = DeviceStatus.lost));
-    client.on("message", (topic, payload) => current() && this.onMessage(mode, topic, payload));
+    client.on("message", (topic, payload, packet) => current() && this.onMessage(mode, topic, payload, packet.retain));
     client.on("error", (err: any) => {
       if (current() && mode === "paired" && err.code === 4 && getEnv("NODE_ENV") !== "production") {
         logger.error("Invalid userName/password, forgeting apiKey");
@@ -175,10 +175,12 @@ export class Platform extends EventEmitter {
     if (mode === "paired") this.emit("connect", client);
   };
 
-  private onMessage = (mode: Mode, topic: string, payload: Buffer) => {
+  private onMessage = (mode: Mode, topic: string, payload: Buffer, retained = false) => {
     const devicePrefix = this.getDevicePrefix();
     const message = payload.toString();
-    logger.debug("message", topic, message);
+    const sensitive = topic === `${devicePrefix}/$config/apiKey/set` ||
+      this.nodes.some((node) => node.isSensitiveTopic(devicePrefix, topic));
+    logger.debug("message", topic, sensitive ? "<redacted>" : message);
 
     if (topic === `${devicePrefix}/$cmd/set`) {
       if (message === DeviceCommand.restart) {
@@ -203,7 +205,7 @@ export class Platform extends EventEmitter {
       return;
     }
 
-    this.nodes.forEach((node) => node.handleMessage(devicePrefix, topic, message));
+    this.nodes.forEach((node) => node.handleMessage(devicePrefix, topic, message, { retained }));
     this.emit("message", topic, payload);
   };
 
@@ -215,21 +217,34 @@ export class Platform extends EventEmitter {
     client.options.reconnectPeriod = 0;
     if (!client.stream) return; // never connected
 
+    // Whatever happens, the connection must be gone once close() resolves, or a replacement client
+    // would fight it over the same clientId.
+    const drop = (reason: string, err?: unknown) => {
+      logger.warning(`mqtt ${reason}, dropping connection`, ...(err === undefined ? [] : [err]));
+      client.stream.destroy();
+    };
+
     if (!client.connected) {
-      await client.endAsync(true);
+      try {
+        await client.endAsync(true);
+      } catch (err) {
+        drop("forced disconnect failed", err);
+      }
       return;
     }
 
-    const stateTopic = client.options.will?.topic;
-    if (stateTopic) client.publish(stateTopic, DeviceStatus.disconnected, { retain: true });
-
     let timer: ReturnType<typeof setTimeout> | undefined;
-    const timeout = new Promise<"timeout">((resolve) => timer = setTimeout(() => resolve("timeout"), CLOSE_TIMEOUT_MS));
-    const result = await Promise.race([client.endAsync(), timeout]);
-    clearTimeout(timer);
-    if (result === "timeout") {
-      logger.warning("mqtt graceful disconnect timed out, dropping connection");
-      client.stream.destroy();
+    try {
+      const stateTopic = client.options.will?.topic;
+      if (stateTopic) client.publish(stateTopic, DeviceStatus.disconnected, { retain: true });
+
+      const timeout = new Promise<"timeout">((resolve) => timer = setTimeout(() => resolve("timeout"), CLOSE_TIMEOUT_MS));
+      const result = await Promise.race([client.endAsync(), timeout]);
+      if (result === "timeout") drop("graceful disconnect timed out");
+    } catch (err) {
+      drop("graceful disconnect failed", err);
+    } finally {
+      clearTimeout(timer);
     }
   };
 

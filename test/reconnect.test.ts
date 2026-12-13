@@ -9,7 +9,7 @@
  * connection abruptly (broker publishes the will) and simulate an outage.
  */
 import * as mqtt from "npm:mqtt@5";
-import { ComponentType, DeviceStatus, Platform, PropertyDataType } from "../src/mod.ts";
+import { ComponentType, DeviceStatus, logger, Platform, PropertyDataType } from "../src/mod.ts";
 import type { ILocalStorage } from "../src/storage.ts";
 
 const BROKER = {
@@ -252,6 +252,35 @@ Deno.test("disconnect while still connecting never leaves a reconnecting client 
   }
 });
 
+Deno.test("a failed graceful disconnect still drops the connection before a replacement connects", opts, async () => {
+  const deviceId = uniqueId("dev");
+  const storage = memoryStorage({ [deviceId]: JSON.stringify({ apiKey: "key" }) });
+  const host = `mqtt://${BROKER.hostname}`;
+
+  const platform = new Platform(deviceId, "user", "Device", host, BROKER.port, storage);
+  let connects = 0;
+  platform.on("connect", () => connects++);
+  platform.init();
+  await waitFor("device connected", () => connects === 1);
+  const old = platform.client;
+  old.endAsync = () => Promise.reject(new Error("end failed"));
+  await platform.disconnect();
+  await waitFor("old connection dropped", () => !old.connected);
+
+  const replacement = new Platform(deviceId, "user", "Device", host, BROKER.port, storage);
+  let replacementConnects = 0;
+  replacement.on("connect", () => replacementConnects++);
+  try {
+    replacement.init();
+    await waitFor("replacement connected", () => replacementConnects >= 1);
+    await delay(2000);
+    if (old.connected) throw new Error("the old client reconnected");
+    if (replacementConnects !== 1) throw new Error(`replacement reconnected ${replacementConnects - 1} time(s)`);
+  } finally {
+    await replacement.disconnect();
+  }
+});
+
 Deno.test("pairing switches to paired mode and subscribes pending topics", opts, async () => {
   const proxy = new FlakyProxy();
   const deviceId = uniqueId("dev");
@@ -326,5 +355,51 @@ Deno.test("retained flag is applied to values and attributes in paired mode", op
   } finally {
     await platform.disconnect();
     proxy.close();
+  }
+});
+
+Deno.test("sensitive values are never logged and callbacks see whether a set was retained", opts, async () => {
+  const deviceId = uniqueId("dev");
+  const prefix = `v2/user/${deviceId}`;
+  const platform = new Platform(deviceId, "user", "Device", `mqtt://${BROKER.hostname}`, BROKER.port, memoryStorage({
+    [deviceId]: JSON.stringify({ apiKey: "key" }),
+  }));
+  const calls: { value: string; retained: boolean }[] = [];
+  platform.addNode("node", "Node", ComponentType.generic).addProperty({
+    propertyId: "code",
+    name: "Code",
+    dataType: PropertyDataType.string,
+    settable: true,
+    sensitive: true,
+    callback: (value, { retained }) => void calls.push({ value, retained }),
+  });
+
+  const logged: string[] = [];
+  const originalDebug = logger.debug;
+  logger.debug = (...args: unknown[]) => {
+    logged.push(args.map(String).join(" "));
+    return [];
+  };
+  let connects = 0;
+  platform.on("connect", () => connects++);
+
+  const obs = await observer();
+  try {
+    // retained before the device subscribes -> replayed by the broker with the retain flag
+    await obs.publishAsync(`${prefix}/node/code/set`, "secret-retained", { retain: true });
+    platform.init();
+    await waitFor("connected", () => connects === 1);
+    await waitFor("retained set delivered", () => calls.length === 1);
+    await obs.publishAsync(`${prefix}/node/code/set`, "", { retain: true }); // clear it
+    await obs.publishAsync(`${prefix}/node/code/set`, "secret-live");
+    await waitFor("live set delivered", () => calls.some((c) => c.value === "secret-live"));
+
+    if (!calls[0].retained || calls[0].value !== "secret-retained") throw new Error(`retained flag missing: ${JSON.stringify(calls)}`);
+    if (calls.find((c) => c.value === "secret-live")?.retained !== false) throw new Error(`live set marked retained: ${JSON.stringify(calls)}`);
+    if (logged.some((line) => line.includes("secret"))) throw new Error(`sensitive value logged: ${logged.filter((l) => l.includes("secret"))}`);
+  } finally {
+    logger.debug = originalDebug;
+    await platform.disconnect();
+    await obs.endAsync(true);
   }
 });

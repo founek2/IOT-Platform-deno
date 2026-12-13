@@ -3,7 +3,11 @@ import { PropertyClass, PropertyDataType } from "./type.ts";
 import { logger } from "./logger/index.ts";
 import { Buffer } from "node:buffer";
 
-export type CallbackFn = (value: string) => (Promise<boolean | void> | boolean | void);
+export interface SetMeta {
+    /** The value came from a retained message (e.g. replayed by the broker on subscribe), not a live command */
+    retained: boolean;
+}
+export type CallbackFn = (value: string, meta: SetMeta) => (Promise<boolean | void> | boolean | void);
 export interface PropertyArgs {
     propertyId: string;
     name: string;
@@ -13,6 +17,8 @@ export interface PropertyArgs {
     format?: string;
     settable?: boolean;
     retained?: boolean;
+    /** Values set to this property (e.g. secrets, pairing codes) are never written to logs */
+    sensitive?: boolean;
     callback?: CallbackFn;
 }
 export class Property {
@@ -24,6 +30,7 @@ export class Property {
     format?: string;
     settable?: boolean;
     retained?: boolean;
+    sensitive?: boolean;
     value: string | Buffer | undefined;
     callback?: CallbackFn;
     propertyTopic?: string
@@ -40,6 +47,7 @@ export class Property {
         format,
         settable,
         retained,
+        sensitive,
         callback,
     }: PropertyArgs) {
         this.propertyId = propertyId;
@@ -51,6 +59,7 @@ export class Property {
         this.format = format;
         this.settable = settable;
         this.retained = retained;
+        this.sensitive = sensitive;
     }
 
     /**
@@ -73,10 +82,10 @@ export class Property {
 
     setTopic = (nodePrefix: string) => `${nodePrefix}/${this.propertyId}/set`
 
-    handleSet = async (newValue: string) => {
-        logger.debug("Recieved:", this.propertyId, newValue)
+    handleSet = async (newValue: string, meta: SetMeta = { retained: false }) => {
+        logger.debug("Recieved:", this.propertyId, this.sensitive ? "<redacted>" : newValue)
         try {
-            const result = this.callback ? await this.callback(newValue) : true;
+            const result = this.callback ? await this.callback(newValue, meta) : true;
             if (result || result === undefined) this.setValue(newValue)
         } catch (err) {
             logger.error(`callback of property ${this.propertyId} failed`, err)
