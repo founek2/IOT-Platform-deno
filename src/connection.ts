@@ -209,6 +209,10 @@ export class Platform extends EventEmitter {
 
   /** Gracefully disconnect a client so the broker does not publish its will. */
   private close = async (client: mqtt.MqttClient) => {
+    // A closed client must never reconnect. With manualConnect, mqtt.js resets `disconnecting` once end()
+    // finishes, so a late socket "close" (end() called while still connecting) would start the reconnect
+    // timer and the zombie would fight the replacement client over the same clientId forever.
+    client.options.reconnectPeriod = 0;
     if (!client.stream) return; // never connected
 
     if (!client.connected) {

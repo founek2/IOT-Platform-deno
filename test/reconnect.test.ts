@@ -216,6 +216,42 @@ Deno.test("restart command reconnects exactly once and stays connected", opts, a
   }
 });
 
+Deno.test("disconnect while still connecting never leaves a reconnecting client behind", opts, async () => {
+  const deviceId = uniqueId("dev");
+  const storage = memoryStorage({ [deviceId]: JSON.stringify({ apiKey: "key" }) });
+  const host = `mqtt://${BROKER.hostname}`;
+
+  // Tear the device down at various points of the handshake, before the broker answered CONNACK
+  // (e.g. an integration rebuilding its devices right after creating them).
+  let zombieConnects = 0;
+  for (const waitMs of [-1, 0, 1, 2, 3]) {
+    const platform = new Platform(deviceId, "user", "Device", host, BROKER.port, storage);
+    platform.init();
+    const client = platform.client;
+    let closed = false;
+    client.on("connect", () => closed && zombieConnects++);
+    if (waitMs >= 0) await delay(waitMs);
+    await platform.disconnect();
+    closed = true;
+  }
+
+  // The replacement uses the same clientId, so a zombie would keep kicking it off the broker.
+  const replacement = new Platform(deviceId, "user", "Device", host, BROKER.port, storage);
+  let connects = 0;
+  replacement.on("connect", () => connects++);
+  try {
+    replacement.init();
+    await waitFor("replacement connected", () => connects >= 1);
+    await delay(3000);
+
+    if (zombieConnects !== 0) throw new Error(`closed clients connected ${zombieConnects} time(s) after disconnect`);
+    if (!replacement.client.connected) throw new Error("replacement was kicked off the broker");
+    if (connects !== 1) throw new Error(`replacement reconnected ${connects - 1} time(s), clients are kicking each other`);
+  } finally {
+    await replacement.disconnect();
+  }
+});
+
 Deno.test("pairing switches to paired mode and subscribes pending topics", opts, async () => {
   const proxy = new FlakyProxy();
   const deviceId = uniqueId("dev");
